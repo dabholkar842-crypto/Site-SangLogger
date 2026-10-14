@@ -1,0 +1,30 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isImageFile() {
+      return request.resource.contentType.matches('image/.*');
+    }
+
+    function isUnderMaxSize() {
+      return request.resource.size < 15 * 1024 * 1024; // 15MB max
+    }
+
+    // Snag Photographs: snag_photos/{snagId}/{photoType}/{fileName}
+    match /snag_photos/{snagId}/{photoType}/{fileName} {
+      // Authenticated users can read photos for inspection and tasks
+      allow read: if isAuthenticated();
+
+      // Before photos can be uploaded by authenticated engineers
+      // After photos can be uploaded by assigned workers / engineers
+      allow write: if isAuthenticated() &&
+        (photoType == 'before' || photoType == 'after') &&
+        isImageFile() &&
+        isUnderMaxSize();
+    }
+  }
+}

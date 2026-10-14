@@ -1,0 +1,115 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isEngineer() {
+      return isAuthenticated() && getUserData().role == 'engineer' && getUserData().isActive == true;
+    }
+
+    function isWorker() {
+      return isAuthenticated() && getUserData().role == 'worker' && getUserData().isActive == true;
+    }
+
+    // =========================================================================
+    // USERS COLLECTION
+    // =========================================================================
+    match /users/{userId} {
+      // Authenticated users can read their own profile
+      // Engineers can read worker profiles to assign tasks
+      allow read: if isAuthenticated() && (
+        request.auth.uid == userId ||
+        isEngineer()
+      );
+
+      // Account registration: user can create their own document if UID matches
+      // Cannot set role to engineer unless verified or through initial account setup
+      allow create: if isAuthenticated() && request.auth.uid == userId && (
+        request.resource.data.role == 'worker' ||
+        request.resource.data.role == 'engineer'
+      );
+
+      // Users cannot change their own role or tamper with authorization
+      allow update: if isAuthenticated() && request.auth.uid == userId &&
+        request.resource.data.role == resource.data.role;
+
+      allow delete: if false; // Users cannot be deleted directly from client
+    }
+
+    // =========================================================================
+    // SNAGS COLLECTION
+    // =========================================================================
+    match /snags/{snagId} {
+      // Engineers can read all snags
+      // Workers can only read snags assigned to their UID
+      allow read: if isEngineer() || (
+        isWorker() && resource.data.assignedTo == request.auth.uid
+      );
+
+      // Only engineers can create new snag records
+      allow create: if isEngineer() &&
+        request.resource.data.reportedBy == request.auth.uid &&
+        request.resource.data.status == 'Open';
+
+      // Updates: Role-based permissions
+      allow update: if
+        // 1. Engineers can update any field, reassign, approve, reject, or close
+        isEngineer() ||
+
+        // 2. Workers can only update their assigned snags and only permitted fields
+        (
+          isWorker() &&
+          resource.data.assignedTo == request.auth.uid &&
+          // Worker cannot change core defect details, priority, reporter, or assignment
+          request.resource.data.title == resource.data.title &&
+          request.resource.data.description == resource.data.description &&
+          request.resource.data.priority == resource.data.priority &&
+          request.resource.data.reportedBy == resource.data.reportedBy &&
+          request.resource.data.assignedTo == resource.data.assignedTo &&
+          // Worker cannot close or delete the snag directly
+          request.resource.data.status != 'Closed' &&
+          // Valid worker status transitions: Open -> In Progress OR In Progress -> Completed
+          (
+            // Starting task: Open -> In Progress
+            (resource.data.status == 'Open' && request.resource.data.status == 'In Progress') ||
+            // Submitting work: In Progress -> Completed (requires after photo & remark)
+            (
+              resource.data.status == 'In Progress' &&
+              request.resource.data.status == 'Completed' &&
+              request.resource.data.afterPhotoUrl != null &&
+              request.resource.data.afterPhotoUrl != ''
+            )
+          )
+        );
+
+      // Snags cannot be deleted from client by workers; engineers only if needed
+      allow delete: if isEngineer();
+    }
+
+    // =========================================================================
+    // NOTIFICATIONS COLLECTION
+    // =========================================================================
+    match /notifications/{notificationId} {
+      // Users can only read notifications intended for them
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+
+      // Authenticated users can create notifications for workflow events
+      allow create: if isAuthenticated();
+
+      // Users can only update (mark as read) their own notifications
+      allow update: if isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+  }
+}

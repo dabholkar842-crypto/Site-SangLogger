@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "250383774793",
+    "project_id": "site-snag-logger",
+    "storage_bucket": "site-snag-logger.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:250383774793:android:c8b4fccd7a9a78d2f37b98",
+        "android_client_info": {
+          "package_name": "com.sitesnag.logger.site_snag_logger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAUylNOWb1YeG47YzDxTCyJPlLrftpQIKc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
