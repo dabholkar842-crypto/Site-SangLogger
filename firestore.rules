@@ -2,114 +2,627 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // =========================================================================
+    // HELPER FUNCTIONS
+    // =========================================================================
+
     function isAuthenticated() {
       return request.auth != null;
+    }
+
+    function hasUserProfile() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
     function getUserData() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function getUserRole() {
+      return hasUserProfile() && ('role' in getUserData())
+        ? getUserData().role.lower()
+        : '';
+    }
+
     function isEngineer() {
-      return isAuthenticated() && getUserData().role == 'engineer' && getUserData().isActive == true;
+      return getUserRole() == 'engineer' &&
+        (!('isActive' in getUserData()) || getUserData().isActive == true);
     }
 
     function isWorker() {
-      return isAuthenticated() && getUserData().role == 'worker' && getUserData().isActive == true;
+      return getUserRole() == 'worker' &&
+        (!('isActive' in getUserData()) || getUserData().isActive == true);
+    }
+
+    // Site authorization helpers
+    function siteExists(siteId) {
+      return siteId != null &&
+        siteId != '' &&
+        exists(/databases/$(database)/documents/sites/$(siteId));
+    }
+
+    function getSiteData(siteId) {
+      return get(/databases/$(database)/documents/sites/$(siteId)).data;
+    }
+
+    function isSiteManagerData(siteData) {
+      return siteData.createdBy == request.auth.uid ||
+        ('authorizedEngineerIds' in siteData &&
+         request.auth.uid in siteData.authorizedEngineerIds);
+    }
+
+    function isEngineerAuthorizedForSite(siteId) {
+      return isEngineer() &&
+        siteExists(siteId) &&
+        isSiteManagerData(getSiteData(siteId));
+    }
+
+    function isWorkerAssignedToSite(siteId) {
+      return isWorker() &&
+        siteId != null &&
+        siteId != '' &&
+        ('assignedSiteIds' in getUserData()) &&
+        siteId in getUserData().assignedSiteIds;
+    }
+
+    // Optional snag GPS & Google Maps URL validation (supports snags with or without GPS)
+    function hasValidOptionalSnagLocation(data) {
+      return (
+        (!('latitude' in data) || data.latitude == null || data.latitude is number) &&
+        (!('longitude' in data) || data.longitude == null || data.longitude is number) &&
+        (!('googleMapsUrl' in data) || data.googleMapsUrl == null || data.googleMapsUrl is string)
+      );
+    }
+
+    // Safely read existing assignedSiteIds from a worker profile (supports legacy docs)
+    function getExistingAssignedSiteIds(data) {
+      return ('assignedSiteIds' in data) && data.assignedSiteIds is list
+        ? data.assignedSiteIds
+        : [];
+    }
+
+    // A site in the new list is valid if it was already assigned OR this Engineer manages it
+    function isAddedSiteAuthorized(siteId, oldSet) {
+      return (siteId in oldSet) ||
+        (siteId is string && isEngineerAuthorizedForSite(siteId));
+    }
+
+    // A site from the old list may be removed ONLY if this Engineer manages it
+    function isRemovedSiteAuthorized(siteId, newSet) {
+      return (siteId in newSet) ||
+        (siteId is string && isEngineerAuthorizedForSite(siteId));
+    }
+
+    // Validates the complete resulting assignedSiteIds list (up to 20 sites, no duplicates)
+    function areAllAddedSitesAuthorized(newList, oldSet) {
+      return newList is list &&
+        newList.size() <= 20 &&
+        newList.toSet().size() == newList.size() &&
+        (newList.size() <= 0 || isAddedSiteAuthorized(newList[0], oldSet)) &&
+        (newList.size() <= 1 || isAddedSiteAuthorized(newList[1], oldSet)) &&
+        (newList.size() <= 2 || isAddedSiteAuthorized(newList[2], oldSet)) &&
+        (newList.size() <= 3 || isAddedSiteAuthorized(newList[3], oldSet)) &&
+        (newList.size() <= 4 || isAddedSiteAuthorized(newList[4], oldSet)) &&
+        (newList.size() <= 5 || isAddedSiteAuthorized(newList[5], oldSet)) &&
+        (newList.size() <= 6 || isAddedSiteAuthorized(newList[6], oldSet)) &&
+        (newList.size() <= 7 || isAddedSiteAuthorized(newList[7], oldSet)) &&
+        (newList.size() <= 8 || isAddedSiteAuthorized(newList[8], oldSet)) &&
+        (newList.size() <= 9 || isAddedSiteAuthorized(newList[9], oldSet)) &&
+        (newList.size() <= 10 || isAddedSiteAuthorized(newList[10], oldSet)) &&
+        (newList.size() <= 11 || isAddedSiteAuthorized(newList[11], oldSet)) &&
+        (newList.size() <= 12 || isAddedSiteAuthorized(newList[12], oldSet)) &&
+        (newList.size() <= 13 || isAddedSiteAuthorized(newList[13], oldSet)) &&
+        (newList.size() <= 14 || isAddedSiteAuthorized(newList[14], oldSet)) &&
+        (newList.size() <= 15 || isAddedSiteAuthorized(newList[15], oldSet)) &&
+        (newList.size() <= 16 || isAddedSiteAuthorized(newList[16], oldSet)) &&
+        (newList.size() <= 17 || isAddedSiteAuthorized(newList[17], oldSet)) &&
+        (newList.size() <= 18 || isAddedSiteAuthorized(newList[18], oldSet)) &&
+        (newList.size() <= 19 || isAddedSiteAuthorized(newList[19], oldSet));
+    }
+
+    // Validates that any removed sites belong to this Engineer (preserving other Engineers' sites)
+    function areAllRemovedSitesAuthorized(oldList, newSet) {
+      return oldList.size() <= 20 &&
+        (oldList.size() <= 0 || isRemovedSiteAuthorized(oldList[0], newSet)) &&
+        (oldList.size() <= 1 || isRemovedSiteAuthorized(oldList[1], newSet)) &&
+        (oldList.size() <= 2 || isRemovedSiteAuthorized(oldList[2], newSet)) &&
+        (oldList.size() <= 3 || isRemovedSiteAuthorized(oldList[3], newSet)) &&
+        (oldList.size() <= 4 || isRemovedSiteAuthorized(oldList[4], newSet)) &&
+        (oldList.size() <= 5 || isRemovedSiteAuthorized(oldList[5], newSet)) &&
+        (oldList.size() <= 6 || isRemovedSiteAuthorized(oldList[6], newSet)) &&
+        (oldList.size() <= 7 || isRemovedSiteAuthorized(oldList[7], newSet)) &&
+        (oldList.size() <= 8 || isRemovedSiteAuthorized(oldList[8], newSet)) &&
+        (oldList.size() <= 9 || isRemovedSiteAuthorized(oldList[9], newSet)) &&
+        (oldList.size() <= 10 || isRemovedSiteAuthorized(oldList[10], newSet)) &&
+        (oldList.size() <= 11 || isRemovedSiteAuthorized(oldList[11], newSet)) &&
+        (oldList.size() <= 12 || isRemovedSiteAuthorized(oldList[12], newSet)) &&
+        (oldList.size() <= 13 || isRemovedSiteAuthorized(oldList[13], newSet)) &&
+        (oldList.size() <= 14 || isRemovedSiteAuthorized(oldList[14], newSet)) &&
+        (oldList.size() <= 15 || isRemovedSiteAuthorized(oldList[15], newSet)) &&
+        (oldList.size() <= 16 || isRemovedSiteAuthorized(oldList[16], newSet)) &&
+        (oldList.size() <= 17 || isRemovedSiteAuthorized(oldList[17], newSet)) &&
+        (oldList.size() <= 18 || isRemovedSiteAuthorized(oldList[18], newSet)) &&
+        (oldList.size() <= 19 || isRemovedSiteAuthorized(oldList[19], newSet));
+    }
+
+    // Snag lookup helpers
+    function snagExists(snagId) {
+      return snagId != null &&
+        snagId != '' &&
+        exists(/databases/$(database)/documents/snags/$(snagId));
+    }
+
+    function getSnagData(snagId) {
+      return get(/databases/$(database)/documents/snags/$(snagId)).data;
+    }
+
+    // Target user role/active lookup helpers
+    function isActiveEngineerUser(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        ('role' in get(/databases/$(database)/documents/users/$(uid)).data) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.role.lower() == 'engineer' &&
+        (!('isActive' in get(/databases/$(database)/documents/users/$(uid)).data) ||
+         get(/databases/$(database)/documents/users/$(uid)).data.isActive == true);
+    }
+
+    function isActiveWorkerUser(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        ('role' in get(/databases/$(database)/documents/users/$(uid)).data) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.role.lower() == 'worker' &&
+        (!('isActive' in get(/databases/$(database)/documents/users/$(uid)).data) ||
+         get(/databases/$(database)/documents/users/$(uid)).data.isActive == true);
+    }
+
+    // Safely read existing authorizedEngineerIds from a site doc
+    function getExistingAuthorizedEngineerIds(data) {
+      return ('authorizedEngineerIds' in data) && data.authorizedEngineerIds is list
+        ? data.authorizedEngineerIds
+        : [];
+    }
+
+    // Newly added authorizedEngineerIds entries must belong to existing active Engineers.
+    // Existing entries and the authenticated creator short-circuit to stay within rule lookup limits.
+    function isAuthorizedEngineerEntryValid(uid, existingSet) {
+      return uid is string &&
+        uid != '' &&
+        (
+          (uid in existingSet) ||
+          uid == request.auth.uid ||
+          isActiveEngineerUser(uid)
+        );
+    }
+
+    function areAuthorizedEngineerIdsValid(newList, existingSet) {
+      return newList is list &&
+        newList.size() >= 1 &&
+        newList.size() <= 10 &&
+        newList.toSet().size() == newList.size() &&
+        (newList.size() <= 0 || isAuthorizedEngineerEntryValid(newList[0], existingSet)) &&
+        (newList.size() <= 1 || isAuthorizedEngineerEntryValid(newList[1], existingSet)) &&
+        (newList.size() <= 2 || isAuthorizedEngineerEntryValid(newList[2], existingSet)) &&
+        (newList.size() <= 3 || isAuthorizedEngineerEntryValid(newList[3], existingSet)) &&
+        (newList.size() <= 4 || isAuthorizedEngineerEntryValid(newList[4], existingSet)) &&
+        (newList.size() <= 5 || isAuthorizedEngineerEntryValid(newList[5], existingSet)) &&
+        (newList.size() <= 6 || isAuthorizedEngineerEntryValid(newList[6], existingSet)) &&
+        (newList.size() <= 7 || isAuthorizedEngineerEntryValid(newList[7], existingSet)) &&
+        (newList.size() <= 8 || isAuthorizedEngineerEntryValid(newList[8], existingSet)) &&
+        (newList.size() <= 9 || isAuthorizedEngineerEntryValid(newList[9], existingSet));
+    }
+
+    // Legitimate snag-management fields an Engineer may update
+    function hasOnlyEngineerSnagManagementFields() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'assignedTo', 'assignedWorkerId', 'assignedWorkerName',
+        'status', 'closingRemark', 'reworkReason', 'closedAt', 'updatedAt',
+        'title', 'description', 'floor', 'room', 'location', 'priority',
+        'dueDate', 'latitude', 'longitude', 'googleMapsUrl'
+      ]);
+    }
+
+    // Preserves protected snag ownership/identity fields on Engineer updates
+    function preservesProtectedSnagIdentity() {
+      return request.resource.data.reportedBy == resource.data.reportedBy &&
+        (!('createdBy' in resource.data) ||
+          request.resource.data.createdBy == resource.data.createdBy) &&
+        (!('createdAt' in resource.data) ||
+          request.resource.data.createdAt == resource.data.createdAt) &&
+        request.resource.data.status in ['Open', 'In Progress', 'Completed', 'Closed'] &&
+        hasValidOptionalSnagLocation(request.resource.data) &&
+        (
+          !('assignedTo' in request.resource.data.diff(resource.data).affectedKeys()) ||
+          request.resource.data.assignedTo == '' ||
+          (
+            exists(/databases/$(database)/documents/users/$(request.resource.data.assignedTo)) &&
+            get(/databases/$(database)/documents/users/$(request.resource.data.assignedTo)).data.role.lower() == 'worker'
+          )
+        );
+    }
+
+    // Notification authorization helper (Engineer -> relevant site worker, Worker -> reporting Engineer)
+    function canCreateNotification() {
+      return isAuthenticated() &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'snagId', 'title', 'message', 'isRead', 'createdAt'
+        ]) &&
+        request.resource.data.isRead == false &&
+        request.resource.data.userId is string &&
+        request.resource.data.userId != '' &&
+        request.resource.data.userId != request.auth.uid &&
+        request.resource.data.title is string &&
+        request.resource.data.title != '' &&
+        request.resource.data.message is string &&
+        request.resource.data.message != '' &&
+        request.resource.data.snagId is string &&
+        snagExists(request.resource.data.snagId) &&
+        (
+          // 1. Engineer notifying the assigned active Worker on a site they manage (or legacy snag they reported)
+          (
+            isEngineer() &&
+            isActiveWorkerUser(request.resource.data.userId) &&
+            (
+              getSnagData(request.resource.data.snagId).assignedTo == request.resource.data.userId ||
+              ('assignedWorkerId' in getSnagData(request.resource.data.snagId) &&
+               getSnagData(request.resource.data.snagId).assignedWorkerId == request.resource.data.userId)
+            ) &&
+            (
+              (
+                ('siteId' in getSnagData(request.resource.data.snagId)) &&
+                getSnagData(request.resource.data.snagId).siteId != '' &&
+                isEngineerAuthorizedForSite(getSnagData(request.resource.data.snagId).siteId) &&
+                ('assignedSiteIds' in get(/databases/$(database)/documents/users/$(request.resource.data.userId)).data) &&
+                getSnagData(request.resource.data.snagId).siteId in
+                  get(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.assignedSiteIds
+              ) ||
+              (
+                (!('siteId' in getSnagData(request.resource.data.snagId)) ||
+                 getSnagData(request.resource.data.snagId).siteId == '') &&
+                getSnagData(request.resource.data.snagId).reportedBy == request.auth.uid
+              )
+            )
+          ) ||
+          // 2. Worker notifying ONLY the active reporting Engineer for an assigned snag on an authorized site
+          (
+            isWorker() &&
+            ('siteId' in getSnagData(request.resource.data.snagId)) &&
+            getSnagData(request.resource.data.snagId).siteId != '' &&
+            isWorkerAssignedToSite(getSnagData(request.resource.data.snagId).siteId) &&
+            (
+              getSnagData(request.resource.data.snagId).assignedTo == request.auth.uid ||
+              ('assignedWorkerId' in getSnagData(request.resource.data.snagId) &&
+               getSnagData(request.resource.data.snagId).assignedWorkerId == request.auth.uid)
+            ) &&
+            request.resource.data.userId == getSnagData(request.resource.data.snagId).reportedBy &&
+            isActiveEngineerUser(request.resource.data.userId)
+          )
+        );
+    }
+
+    function hasValidCompletedRole(data) {
+      return ('role' in data) &&
+        data.role is string &&
+        data.role.lower() in ['engineer', 'worker'];
+    }
+
+    function canEngineerManageWorkerSiteAssignments() {
+      return isEngineer() &&
+        ('role' in resource.data) &&
+        resource.data.role is string &&
+        resource.data.role.lower() == 'worker' &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['assignedSiteIds', 'updatedAt']) &&
+        request.resource.data.role is string &&
+        request.resource.data.role.lower() == resource.data.role.lower() &&
+        ('assignedSiteIds' in request.resource.data) &&
+        areAllAddedSitesAuthorized(
+          request.resource.data.assignedSiteIds,
+          getExistingAssignedSiteIds(resource.data).toSet()
+        ) &&
+        areAllRemovedSitesAuthorized(
+          getExistingAssignedSiteIds(resource.data),
+          request.resource.data.assignedSiteIds.toSet()
+        );
+    }
+
+    // =========================================================================
+    // CONFIG COLLECTION (Read-only for authenticated users)
+    // =========================================================================
+    match /config/{configId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
     }
 
     // =========================================================================
     // USERS COLLECTION
     // =========================================================================
     match /users/{userId} {
-      // Authenticated users can read their own profile
-      // Engineers can read worker profiles to assign tasks
+      // Users can read their own profile.
+      // Engineers can read user profiles (needed to assign workers to sites and tasks).
       allow read: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        isEngineer()
+        request.auth.uid == userId || isEngineer()
       );
 
-      // Account registration: user can create their own document if UID matches
-      // Cannot set role to engineer unless verified or through initial account setup
-      allow create: if isAuthenticated() && request.auth.uid == userId && (
-        request.resource.data.role == 'worker' ||
-        request.resource.data.role == 'engineer'
+      // Users can create their own profile document on registration or missing-doc recovery.
+      // Only 'engineer' and 'worker' roles are permitted, assignedSiteIds must be empty,
+      // and required fields & data types are validated.
+      allow create: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'email', 'role', 'displayName',
+          'assignedSiteIds', 'createdAt', 'updatedAt', 'isActive'
+        ]) &&
+        ('uid' in request.resource.data) &&
+        request.resource.data.uid is string &&
+        request.resource.data.uid == userId &&
+        ('email' in request.resource.data) &&
+        request.resource.data.email is string &&
+        request.resource.data.email != '' &&
+        hasValidCompletedRole(request.resource.data) &&
+        (!('displayName' in request.resource.data) ||
+          request.resource.data.displayName == null ||
+          request.resource.data.displayName is string) &&
+        (!('assignedSiteIds' in request.resource.data) ||
+          (request.resource.data.assignedSiteIds is list &&
+            request.resource.data.assignedSiteIds.size() == 0)) &&
+        (!('isActive' in request.resource.data) ||
+          (request.resource.data.isActive is bool &&
+            request.resource.data.isActive == true)) &&
+        (!('createdAt' in request.resource.data) ||
+          request.resource.data.createdAt is timestamp) &&
+        (!('updatedAt' in request.resource.data) ||
+          request.resource.data.updatedAt is timestamp);
+
+      // Update rules:
+      // 1. User updating own completed profile cannot modify role, assignedSiteIds, isActive, or uid.
+      // 2. User recovering an incomplete profile (missing/invalid role) can set a valid initial role
+      //    and missing metadata without altering site assignments or reactivating a suspended user.
+      // 3. An authorized Engineer can update ONLY assignedSiteIds & updatedAt on a Worker doc,
+      //    and only for sites that the Engineer owns or manages (preserving other Engineers' sites).
+      allow update: if isAuthenticated() && (
+        (
+          request.auth.uid == userId &&
+          hasValidCompletedRole(resource.data) &&
+          hasValidCompletedRole(request.resource.data) &&
+          request.resource.data.role.lower() == resource.data.role.lower() &&
+          !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['role', 'assignedSiteIds', 'isActive', 'uid'])
+        ) ||
+        (
+          request.auth.uid == userId &&
+          !hasValidCompletedRole(resource.data) &&
+          hasValidCompletedRole(request.resource.data) &&
+          ('uid' in request.resource.data) &&
+          request.resource.data.uid is string &&
+          request.resource.data.uid == userId &&
+          (!('uid' in resource.data) ||
+            !(resource.data.uid is string) ||
+            resource.data.uid == '' ||
+            request.resource.data.uid == resource.data.uid) &&
+          ('email' in request.resource.data) &&
+          request.resource.data.email is string &&
+          request.resource.data.email != '' &&
+          (!('displayName' in request.resource.data) ||
+            request.resource.data.displayName == null ||
+            request.resource.data.displayName is string) &&
+          (
+            !('assignedSiteIds' in request.resource.data.diff(resource.data).affectedKeys()) ||
+            (
+              !('assignedSiteIds' in resource.data) &&
+              request.resource.data.assignedSiteIds is list &&
+              request.resource.data.assignedSiteIds.size() == 0
+            )
+          ) &&
+          (
+            !('isActive' in resource.data)
+              ? (!('isActive' in request.resource.data) || request.resource.data.isActive == true)
+              : request.resource.data.isActive == resource.data.isActive
+          ) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'uid', 'email', 'role', 'displayName',
+            'assignedSiteIds', 'createdAt', 'updatedAt', 'isActive'
+          ])
+        ) ||
+        canEngineerManageWorkerSiteAssignments()
       );
 
-      // Users cannot change their own role or tamper with authorization
-      allow update: if isAuthenticated() && request.auth.uid == userId &&
-        request.resource.data.role == resource.data.role;
-
-      allow delete: if false; // Users cannot be deleted directly from client
+      allow delete: if false;
     }
 
     // =========================================================================
-    // SNAGS COLLECTION
+    // SITES COLLECTION (Multi-Site Management)
     // =========================================================================
-    match /snags/{snagId} {
-      // Engineers can read all snags
-      // Workers can only read snags assigned to their UID
-      allow read: if isEngineer() || (
-        isWorker() && resource.data.assignedTo == request.auth.uid
+    match /sites/{siteId} {
+      // Engineers can read sites they own or manage.
+      // Workers can read ONLY sites listed in their assignedSiteIds.
+      allow read: if (
+        isEngineer() && isSiteManagerData(resource.data)
+      ) || (
+        isWorkerAssignedToSite(siteId)
       );
 
-      // Only engineers can create new snag records
+      // Only authorized Engineers can create sites under their ownership,
+      // and valid non-zero coordinates must be supplied.
+      // Any additional UIDs in authorizedEngineerIds must be existing active Engineers.
+      allow create: if isEngineer() &&
+        request.resource.data.siteId == siteId &&
+        request.resource.data.createdBy == request.auth.uid &&
+        ('authorizedEngineerIds' in request.resource.data) &&
+        request.auth.uid in request.resource.data.authorizedEngineerIds &&
+        areAuthorizedEngineerIdsValid(
+          request.resource.data.authorizedEngineerIds,
+          [].toSet()
+        ) &&
+        request.resource.data.latitude is number &&
+        request.resource.data.longitude is number &&
+        (request.resource.data.latitude != 0 || request.resource.data.longitude != 0);
+
+      // Owning/managing Engineers can edit site details or toggle active status.
+      // Only the original site creator (createdBy) can modify authorizedEngineerIds,
+      // cannot remove themselves, and can add only existing active Engineer accounts.
+      // Workers cannot create, update, or delete sites.
+      allow update: if isEngineer() &&
+        isSiteManagerData(resource.data) &&
+        request.resource.data.siteId == resource.data.siteId &&
+        request.resource.data.createdBy == resource.data.createdBy &&
+        (
+          !('authorizedEngineerIds' in request.resource.data.diff(resource.data).affectedKeys()) ||
+          (
+            resource.data.createdBy == request.auth.uid &&
+            ('authorizedEngineerIds' in request.resource.data) &&
+            resource.data.createdBy in request.resource.data.authorizedEngineerIds &&
+            areAuthorizedEngineerIdsValid(
+              request.resource.data.authorizedEngineerIds,
+              getExistingAuthorizedEngineerIds(resource.data).toSet()
+            )
+          )
+        );
+
+      // Only the original site creator can delete a site.
+      allow delete: if isEngineer() &&
+        resource.data.createdBy == request.auth.uid;
+    }
+
+    // =========================================================================
+    // SNAGS COLLECTION (Site-Linked Snag Management)
+    // =========================================================================
+    match /snags/{snagId} {
+      // Engineers can read snags they reported or snags belonging to sites they manage.
+      // Workers can read ONLY snags assigned to them AND belonging to an authorized site.
+      allow read: if (
+        isEngineer() && (
+          resource.data.reportedBy == request.auth.uid ||
+          (('siteId' in resource.data) &&
+           resource.data.siteId != '' &&
+           isEngineerAuthorizedForSite(resource.data.siteId))
+        )
+      ) || (
+        isWorker() &&
+        (resource.data.assignedTo == request.auth.uid ||
+         ('assignedWorkerId' in resource.data && resource.data.assignedWorkerId == request.auth.uid)) &&
+        ('siteId' in resource.data) &&
+        resource.data.siteId != '' &&
+        isWorkerAssignedToSite(resource.data.siteId)
+      );
+
+      // Engineers can create snags ONLY for sites they are authorized to manage,
+      // with or without optional snag GPS coordinates / Google Maps URL.
       allow create: if isEngineer() &&
         request.resource.data.reportedBy == request.auth.uid &&
-        request.resource.data.status == 'Open';
+        request.resource.data.status == 'Open' &&
+        ('siteId' in request.resource.data) &&
+        request.resource.data.siteId != '' &&
+        isEngineerAuthorizedForSite(request.resource.data.siteId) &&
+        hasValidOptionalSnagLocation(request.resource.data);
 
-      // Updates: Role-based permissions
+      // Role-based update permissions.
       allow update: if
-        // 1. Engineers can update any field, reassign, approve, reject, or close
-        isEngineer() ||
-
-        // 2. Workers can only update their assigned snags and only permitted fields
+        // 1. Authorized Engineer updating legitimate snag-management fields
+        //    (or linking a legacy snag they reported to an owned site).
+        (
+          isEngineer() &&
+          preservesProtectedSnagIdentity() && (
+            (
+              ('siteId' in resource.data) &&
+              resource.data.siteId != '' &&
+              isEngineerAuthorizedForSite(resource.data.siteId) &&
+              request.resource.data.siteId == resource.data.siteId &&
+              (!('siteName' in resource.data) ||
+                request.resource.data.siteName == resource.data.siteName) &&
+              (!('buildingName' in resource.data) ||
+                request.resource.data.buildingName == resource.data.buildingName) &&
+              hasOnlyEngineerSnagManagementFields()
+            ) ||
+            (
+              resource.data.reportedBy == request.auth.uid &&
+              (!('siteId' in resource.data) || resource.data.siteId == '') &&
+              (
+                (
+                  request.resource.data.diff(resource.data).affectedKeys()
+                    .hasOnly(['siteId', 'siteName', 'buildingName', 'updatedAt']) &&
+                  ('siteId' in request.resource.data) &&
+                  request.resource.data.siteId != '' &&
+                  isEngineerAuthorizedForSite(request.resource.data.siteId)
+                ) ||
+                (
+                  (!('siteId' in request.resource.data) ||
+                    request.resource.data.siteId == '') &&
+                  hasOnlyEngineerSnagManagementFields()
+                )
+              )
+            )
+          )
+        ) ||
+        // 2. Assigned Worker on an authorized site: strict allowlist + status transitions only.
+        //    Workers may modify ONLY workflow submission fields and cannot touch site,
+        //    GPS, defect details, priority, assignment, ownership, or Engineer-controlled fields.
         (
           isWorker() &&
-          resource.data.assignedTo == request.auth.uid &&
-          // Worker cannot change core defect details, priority, reporter, or assignment
+          ('siteId' in resource.data) &&
+          resource.data.siteId != '' &&
+          isWorkerAssignedToSite(resource.data.siteId) &&
+          (resource.data.assignedTo == request.auth.uid ||
+           ('assignedWorkerId' in resource.data && resource.data.assignedWorkerId == request.auth.uid)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'startedAt', 'completedAt', 'afterPhotoUrl', 'closingRemark', 'updatedAt'
+          ]) &&
+          request.resource.data.siteId == resource.data.siteId &&
+          request.resource.data.siteName == resource.data.siteName &&
+          request.resource.data.buildingName == resource.data.buildingName &&
           request.resource.data.title == resource.data.title &&
           request.resource.data.description == resource.data.description &&
           request.resource.data.priority == resource.data.priority &&
           request.resource.data.reportedBy == resource.data.reportedBy &&
           request.resource.data.assignedTo == resource.data.assignedTo &&
-          // Worker cannot close or delete the snag directly
           request.resource.data.status != 'Closed' &&
-          // Valid worker status transitions: Open -> In Progress OR In Progress -> Completed
           (
-            // Starting task: Open -> In Progress
-            (resource.data.status == 'Open' && request.resource.data.status == 'In Progress') ||
-            // Submitting work: In Progress -> Completed (requires after photo & remark)
+            (
+              resource.data.status == 'Open' &&
+              request.resource.data.status == 'In Progress' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'startedAt', 'updatedAt'
+              ]) &&
+              ('startedAt' in request.resource.data) &&
+              request.resource.data.startedAt is timestamp
+            ) ||
             (
               resource.data.status == 'In Progress' &&
               request.resource.data.status == 'Completed' &&
-              request.resource.data.afterPhotoUrl != null &&
-              request.resource.data.afterPhotoUrl != ''
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'completedAt', 'afterPhotoUrl', 'closingRemark', 'updatedAt'
+              ]) &&
+              ('completedAt' in request.resource.data) &&
+              request.resource.data.completedAt is timestamp &&
+              request.resource.data.afterPhotoUrl is string &&
+              request.resource.data.afterPhotoUrl != '' &&
+              request.resource.data.closingRemark is string &&
+              request.resource.data.closingRemark != ''
             )
           )
         );
 
-      // Snags cannot be deleted from client by workers; engineers only if needed
-      allow delete: if isEngineer();
+      allow delete: if isEngineer() && (
+        resource.data.reportedBy == request.auth.uid ||
+        (('siteId' in resource.data) &&
+         resource.data.siteId != '' &&
+         isEngineerAuthorizedForSite(resource.data.siteId))
+      );
     }
 
     // =========================================================================
     // NOTIFICATIONS COLLECTION
     // =========================================================================
     match /notifications/{notificationId} {
-      // Users can only read notifications intended for them
-      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated() &&
+        resource.data.userId == request.auth.uid;
 
-      // Authenticated users can create notifications for workflow events
-      allow create: if isAuthenticated();
+      allow create: if canCreateNotification();
 
-      // Users can only update (mark as read) their own notifications
       allow update: if isAuthenticated() &&
         resource.data.userId == request.auth.uid &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
 
-      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow delete: if isAuthenticated() &&
+        resource.data.userId == request.auth.uid;
     }
   }
 }
